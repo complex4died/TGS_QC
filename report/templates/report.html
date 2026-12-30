@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ sample }} · {{ title }}</title>
+  <style>{% include 'style.css' %}</style>
+</head>
+<body>
+<main>
+  <header><strong>ONT &nbsp; / &nbsp; TGS QC</strong><span>{{ company }} &nbsp; {{ date }}</span></header>
+  <h1>{{ title }}</h1>
+  <p class="sample">样本 &nbsp; <b>{{ sample }}</b>{% if project %}　项目 &nbsp; {{ project }}{% endif %}</p>
+  <section>{% for label, number in highlights %}
+    <div><small>{{ label }}</small><b>{{ number }}</b></div>
+  {% endfor %}</section>
+  <table>
+    <thead><tr><th>质控指标</th><th>原始数据 · Raw</th><th>过滤后 · Clean</th></tr></thead>
+    <tbody>{% for label, raw, clean in rows %}
+      <tr><th scope="row">{{ label }}</th><td>{{ raw }}</td><td>{{ clean }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  <footer><p>{{ filters }}</p><p>{{ versions }}</p></footer>
+</main>
+</body>
+</html>

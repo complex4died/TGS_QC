@@ -1,0 +1,4 @@
+Jinja2>=3.1,<4
+jsonschema>=4.20,<5
+openpyxl>=3.1,<4
+reportlab>=4.2,<5

@@ -1,0 +1,202 @@
+import gzip
+import io
+import random
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from jsonschema import ValidationError
+
+from functions.cleanup import Outputs
+from functions.config import load_config
+from functions.docker import ToolRunner
+from functions.fastplong import filter_args
+from functions.merge_fastq import merge_fastq
+from functions.pipeline import run_sample
+from functions.qc_summary import build_qc_summary, summarize, validate_summary
+from functions.seqkit import parse_seqkit
+from functions.utils import read_json, sample_name, write_json
+from main import parse_args, settings
+from report.render import render_report
+
+
+def make_reads(directory):
+    directory.mkdir()
+    rng = random.Random(42)
+    for i in range(2):
+        with gzip.open(directory / f"{i}.fastq.gz", "wt") as out:
+            for n, quality in [(1200, "I"), (850, "I"), (1201, "-"), (1400, "#")]:
+                seq = "".join(rng.choices("ACGT", k=n))
+                out.write(f"@s_{i}_{n}\n{seq}\n+\n{quality*n}\n")
+
+
+def example():
+    params = load_config()["parameters"]
+    raw = dict(reads=220637, bases=1149988380, min_length=5, avg_length=5212.1,
+               max_length=554567, n50=7390, q20_pct=81.64, q30_pct=66.73,
+               avg_quality=18.0, gc_pct=47.0)
+    clean = dict(raw, reads=180260, bases=1093424140, min_length=1000, avg_length=6065.8,
+                 max_length=57165, n50=7470, q20_pct=84.31, q30_pct=69.08)
+    fp = {"summary": {
+        "before_filtering": {"total_reads": raw["reads"], "total_bases": raw["bases"]},
+        "after_filtering": {"total_reads": clean["reads"], "total_bases": clean["bases"]},
+    }}
+    software = {"runtime": "local", "seqkit": {"version": "2.13.0"}, "fastplong": {"version": "0.6.0"}}
+    return build_qc_summary("S1", raw, clean, fp, params, software, 10.0, 2)
+
+
+class TestQC(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+
+    def test_s1_and_schema(self):
+        data = example()
+        self.assertEqual(data["retention"], {"reads_pct": 81.7, "bases_pct": 95.08})
+        data["raw_data"].pop("n50")
+        with self.assertRaises(ValidationError):
+            validate_summary(data)
+
+    def test_seqkit_columns(self):
+        tsv = self.root / "raw.tsv"
+        tsv.write_text("num_seqs\tsum_len\tavg_len\tmax_len\tmin_len\tN50_num\tN50\tQ30(%)\tQ20(%)\tGC(%)\tAvgQual\n"
+                       "220637\t1149988380\t5212.1\t554567\t5\t100\t7390\t66.73\t81.64\t47\t18\n")
+        self.assertEqual(parse_seqkit(tsv), example()["raw_data"])
+
+    def test_config_overrides(self):
+        write_json({"threads": 3, "fastplong": {"min_length": 700}}, self.root / "parameters.json")
+        cfg = settings(parse_args(["run", "-i", "i", "-s", "S", "-o", "o", "--json-only",
+                                   "-c", str(self.root), "-t", "4", "--no-md5"]))
+        p = cfg["parameters"]
+        self.assertEqual(p["threads"], 4)
+        self.assertEqual(p["output"], {"keep": "json", "generate_md5": False})
+        self.assertEqual(filter_args(p["fastplong"]), ["-l", 700, "-m", 10, "-u", 100])
+        p["fastplong"]["quality_mode"] = "base"
+        self.assertEqual(filter_args(p["fastplong"]), ["-l", 700, "-q", 10, "-u", 40])
+        with self.assertRaises(ValueError):
+            load_config(overrides={"parameters": {"threads": 0}})
+
+    def test_docker_paths(self):
+        runner = ToolRunner(load_config()["tools"], self.root, io.StringIO())
+        cmd = runner.command("seqkit", "stats", self.root / "folder/file.fq.gz")
+        self.assertIn("staphb/seqkit:2.13.0", cmd)
+        self.assertEqual(cmd[-1], "folder/file.fq.gz")
+        with self.assertRaises(ValueError):
+            runner.command("seqkit", self.root.parent / "foreign")
+
+    def test_invalid_sample_and_corrupt_input(self):
+        for value in ["..", "a/b", ".", "-flag", "a\n"]:
+            with self.assertRaises(ValueError):
+                sample_name(value)
+        file = self.root / "bad.fq.gz"
+        file.write_bytes(gzip.compress(b"@a\nACG\n+\n"))
+        with self.assertRaises(ValueError):
+            merge_fastq([file], self.root / "merged.fq.gz")
+
+    def test_json_cleanup_preserves_unregistered(self):
+        paths = Outputs(self.root, "S")
+        target = paths.raw / "generated"
+        foreign = paths.raw / "other"
+        target.write_text("temp")
+        paths.record(target)
+        foreign.write_text("keep")
+        summary = paths.qc / "S.QC.json"
+        data = example()
+        data["execution"]["keep"] = "json"
+        data["metadata"]["sample_id"] = "S"
+        write_json(data, summary)
+        paths.record(summary, ("clean", "report"))
+        paths.finish(summary, "json")
+        self.assertTrue(foreign.exists())
+        self.assertFalse(target.exists())
+        self.assertEqual(read_json(paths.compact), data)
+        with self.assertRaises(FileExistsError):
+            Outputs(self.root, "S")
+
+    def test_modified_files_abort_cleanup(self):
+        paths = Outputs(self.root, "S1")
+        generated = paths.raw / "raw.fastq.gz"
+        generated.write_text("original")
+        paths.record(generated)
+        summary = paths.qc / "S1.QC.json"
+        data = example()
+        data["execution"]["keep"] = "json"
+        write_json(data, summary)
+        paths.record(summary)
+        generated.write_text("unrelated replacement")
+        with self.assertRaises(ValueError):
+            paths.finish(summary, "json")
+        self.assertEqual(generated.read_text(), "unrelated replacement")
+        self.assertTrue(summary.exists())
+        self.assertFalse(paths.compact.exists())
+
+    def test_corrupt_json_keeps_files(self):
+        paths = Outputs(self.root, "S")
+        raw = paths.raw / "generated"
+        raw.write_text("temp")
+        paths.record(raw)
+        summary = paths.qc / "S.QC.json"
+        summary.write_text("{}")
+        paths.record(summary)
+        with self.assertRaises(ValidationError):
+            paths.finish(summary, "json")
+        self.assertTrue(raw.exists())
+
+    def test_report_and_summary(self):
+        from openpyxl import load_workbook
+        path = self.root / "S1.QC.json"
+        data = example()
+        data["metadata"]["project_id"] = "<demo>"
+        write_json(data, path)
+        html, pdf = render_report(path, self.root, load_config()["report"])
+        self.assertIn("&lt;demo&gt;", html.read_text())
+        self.assertIn("1,093,424,140", html.read_text())
+        self.assertTrue(pdf.read_bytes().startswith(b"%PDF"))
+        book = load_workbook(summarize(self.root, self.root / "total.xlsx"))
+        self.assertEqual(book.active["G2"].value, 220637)
+        book.close()
+        write_json(data, self.root / "dup.QC.json")
+        with self.assertRaises(ValueError):
+            summarize(self.root, self.root / "summary.csv")
+
+    @unittest.skipUnless(shutil.which("seqkit") and shutil.which("fastplong"), "requires local tools")
+    def test_real_pipeline(self):
+        source = self.root / "input"
+        make_reads(source)
+        original = {p: p.read_bytes() for p in source.iterdir()}
+        cfg = load_config(overrides={"tools": {"runtime": "local"}, "parameters": {"threads": 2}})
+        for mode in ("all", "clean", "report", "json"):
+            with self.subTest(mode=mode):
+                output = self.root / mode
+                cfg["parameters"]["output"]["keep"] = mode
+                final = run_sample(source, output, "S1", cfg)
+                data = validate_summary(read_json(final))
+                self.assertEqual(data["raw_data"]["reads"], 8)
+                self.assertEqual(data["clean_data"]["reads"], 4)
+                self.assertEqual(data["clean_data"]["bases"], 4802)
+                self.assertEqual(bool(list(output.rglob("*.raw.fastq.gz"))), mode == "all")
+                self.assertEqual(bool(list(output.rglob("*.clean.fastq.gz"))), mode in ("all", "clean"))
+                self.assertEqual(bool(list(output.rglob("*.stats.tsv"))), mode in ("all", "clean"))
+                self.assertEqual(bool(list(output.rglob("*.QC.pdf"))), mode != "json")
+                self.assertEqual(bool(list(output.rglob("*.fastplong.html"))), mode != "json")
+                if mode == "json":
+                    self.assertEqual(list(output.iterdir()), [output / "S1.QC.json"])
+                with self.assertRaises(FileExistsError):
+                    run_sample(source, output, "S1", cfg)
+        cfg["parameters"]["fastplong"]["quality_mode"] = "base"
+        legacy = run_sample(source, self.root / "legacy", "S1", cfg)
+        self.assertEqual(read_json(legacy)["clean_data"]["reads"], 4)
+        cfg["parameters"]["output"]["keep"] = "report"
+        with patch("functions.pipeline.render_report", side_effect=RuntimeError("report failed")):
+            with self.assertRaises(RuntimeError):
+                run_sample(source, self.root / "fail", "S1", cfg)
+        self.assertTrue(list((self.root / "fail").rglob("*.raw.fastq.gz")))
+        self.assertFalse(list((self.root / "fail").rglob("*.QC.json")))
+        self.assertEqual({p: p.read_bytes() for p in source.iterdir()}, original)
+
+
+if __name__ == "__main__":
+    unittest.main()

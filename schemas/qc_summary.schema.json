@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["schema_version", "metadata", "software", "parameters", "raw_data", "clean_data", "retention", "execution"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "metadata": {
+      "type": "object",
+      "required": ["sample_id", "project_id", "pipeline_version", "analysis_date", "input_files"],
+      "properties": {
+        "sample_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$"},
+        "project_id": {"type": "string"},
+        "pipeline_version": {"type": "string", "minLength": 1},
+        "analysis_date": {"type": "string", "format": "date"},
+        "input_files": {"type": "integer", "minimum": 1}
+      }
+    },
+    "software": {
+      "type": "object", "required": ["runtime", "seqkit", "fastplong"],
+      "properties": {
+        "runtime": {"enum": ["docker", "local"]},
+        "seqkit": {"$ref": "#/$defs/tool"},
+        "fastplong": {"$ref": "#/$defs/tool"}
+      }
+    },
+    "parameters": {
+      "type": "object", "required": ["threads", "fastplong"],
+      "properties": {
+        "threads": {"type": "integer", "minimum": 1},
+        "fastplong": {
+          "type": "object",
+          "required": ["min_length", "quality_mode", "quality", "unqualified_percent_limit"],
+          "properties": {
+            "min_length": {"$ref": "#/$defs/count"},
+            "quality_mode": {"enum": ["mean", "base"]},
+            "quality": {"type": "integer", "minimum": 0, "maximum": 36},
+            "unqualified_percent_limit": {"type": "integer", "minimum": 0, "maximum": 100}
+          }
+        }
+      }
+    },
+    "raw_data": {"$ref": "#/$defs/stats"},
+    "clean_data": {"$ref": "#/$defs/stats"},
+    "retention": {
+      "type": "object", "required": ["reads_pct", "bases_pct"],
+      "properties": {"reads_pct": {"$ref": "#/$defs/pct"}, "bases_pct": {"$ref": "#/$defs/pct"}}
+    },
+    "execution": {
+      "type": "object", "required": ["status", "keep", "duration_seconds"],
+      "properties": {
+        "status": {"const": "completed"},
+        "keep": {"enum": ["all", "clean", "report", "json"]},
+        "duration_seconds": {"type": "number", "minimum": 0}
+      }
+    }
+  },
+  "$defs": {
+    "tool": {
+      "type": "object", "required": ["version"],
+      "properties": {"version": {"type": "string", "minLength": 1}}
+    },
+    "count": {"type": "integer", "minimum": 1},
+    "pct": {"type": "number", "minimum": 0, "maximum": 100},
+    "stats": {
+      "type": "object",
+      "required": ["reads", "bases", "min_length", "max_length", "avg_length", "n50", "q20_pct", "q30_pct", "avg_quality", "gc_pct"],
+      "properties": {
+        "reads": {"$ref": "#/$defs/count"},
+        "bases": {"$ref": "#/$defs/count"},
+        "min_length": {"$ref": "#/$defs/count"},
+        "max_length": {"$ref": "#/$defs/count"},
+        "avg_length": {"type": "number", "minimum": 1},
+        "n50": {"$ref": "#/$defs/count"},
+        "avg_quality": {"type": "number", "minimum": 0},
+        "q20_pct": {"$ref": "#/$defs/pct"},
+        "q30_pct": {"$ref": "#/$defs/pct"},
+        "gc_pct": {"$ref": "#/$defs/pct"}
+      }
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "runtime": "docker",
+  "tools": {
+    "seqkit": {"image": "staphb/seqkit", "version": "2.13.0", "executable": "seqkit"},
+    "fastplong": {"image": "staphb/fastplong", "version": "0.7.1", "executable": "fastplong"}
+  }
+}
