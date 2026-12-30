@@ -92,10 +92,3 @@ python -m unittest discover -v
 
 主流程位于 functions/pipeline.py。工具调用集中在 functions/docker.py，字段映射和汇总逻辑分别位于 functions/seqkit.py 和 functions/qc_summary.py。HTML 模板和样式位于 report/templates 和 report/static，PDF 由 report/render.py 通过 ReportLab 绘制。两种报告使用相同的指标和显示精度。
 
-## 首次连接 GitHub
-
-仅适用于项目所有者在本机首次发布。先检查配置、测试文件及 Notebook 中不含真实项目数据或执行输出。脚本使用已登录 GitHub CLI 的 complex4died 账号，只接受私有空仓库，拒绝覆盖已有分支和提交。
-
-- 已手动创建私有空仓库时运行 `bash scripts/connect_github.sh`。
-- 尚未创建仓库时运行 `bash scripts/connect_github.sh --create`。
-- 若 GitHub CLI 尚未登录，在本地终端执行 `gh auth login`。脚本不会写入令牌或修改全局 Git 配置。
