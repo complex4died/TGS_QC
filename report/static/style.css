@@ -1,19 +1,74 @@
 * { box-sizing: border-box }
-body { margin: 0; background: #f1f5f5; color: #18323c; font: 15px/1.5 system-ui,sans-serif }
-main { max-width: 880px; margin: 32px auto; padding: 5%; background: white; border-top: 6px solid #087d74 }
-header,section { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px }
-header,footer,small { color: #45616d; font-size: 13px }
-strong { color: #087d74; letter-spacing: .08em }
-h1 { font-size: clamp(22px,4vw,32px); margin: 24px 0 6px }
-.sample { margin: 0; overflow-wrap: anywhere }
-section { padding: 18px; background: #ecf6f3; margin: 24px 0 }
-section b { display: block; font-size: clamp(20px,3vw,26px); color: #076e67 }
-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums }
-th,td { font-weight: normal; padding: 9px 12px; text-align: right; border-bottom: 1px solid #d9e4e6 }
-th:first-child { text-align: left }
-thead th { background: #164b55; color: white }
-td:last-child { color: #086a61; font-weight: 600 }
-footer { margin-top: 22px }
-footer p { margin: 4px 0 }
-@media(max-width:550px) { th,td { font-size: 12px; padding: 8px 2px } main { padding: 3%; margin: 0 } }
-@media print { main { margin: 0; padding: 0 } body { background: white; print-color-adjust: exact } }
+body {
+  background: #eaf0f1; margin: 0; color: #153743;
+  font: 15px/1.45 Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+main {
+  max-width: 865px; margin: 30px auto; padding: 36px min(5vw,52px) 30px;
+  background: white; box-shadow: 0 5px 25px #163a4810; overflow-wrap: anywhere;
+}
+header, .title, .criteria, .criteria div, h2 { display: flex; align-items: center }
+header, .title, .criteria, .criteria div { justify-content: space-between }
+header, .title { flex-wrap: wrap; gap: 12px }
+header { border-top: 5px solid #087d74; padding-top: 14px; color: #58717b; font-size: 13px }
+header strong { color: #00796e; letter-spacing: .12em }
+.title { margin: 18px 0 20px }
+h1 { font-size: 30px; margin: 0 }
+.title span, .project { color: #506873 }
+.title b { font-size: 21px; margin-left: 10px; color: #153743 }
+.project { margin: -10px 0 16px; font-size: 14px }
+.highlights { background: #eaf6f3; display: grid; grid-template-columns: 1.3fr 1fr 1fr; padding: 19px 0 }
+.highlights div { padding: 0 22px; color: #385864; font-size: 14px }
+.highlights div + div { border-left: 1px solid #bfdbd6 }
+.highlights b { display: block; font-size: clamp(18px,3vw,26px); color: #006e64; margin-top: 4px }
+h2 { font-size: 19px; gap: 12px; margin: 24px 0 10px }
+h2 span { color: #008579; font: 700 14px Arial; letter-spacing: .05em }
+.criteria { border-block: 1px solid #b6cdd0; padding: 14px 0 }
+.criteria div { width: 50%; padding: 0 15px; gap: 8px }
+.criteria div + div { border-left: 1px solid #b6cdd0 }
+.criteria b { color: #006e64; font-size: 18px; white-space: nowrap }
+table { width: 100%; border-collapse: collapse; font-size: 14px }
+th, td { padding: 7px 14px; border-bottom: 1px solid #dbe5e7; text-align: left; font-weight: 400 }
+thead th { background: #164b55; color: white; font-weight: 600; padding-block: 9px }
+.stats td, .stats thead th:not(:first-child) { text-align: right }
+.stats td:last-child { color: #076c63; font-weight: 600 }
+.stats th small { color: #56717c; margin-left: 10px; font-size: 12px }
+.stats tbody tr:nth-last-child(-n+2) { background: #f2f8f7 }
+.software thead th { background: #e9f0f1; color: #164b55 }
+.software tbody th { font-weight: 600 }
+.software th:first-child { width: 24% }
+.software th:nth-child(2) { width: 19% }
+footer { font-size: 12px; margin-top: 22px; color: #59707c; text-align: right }
+@media screen and (max-width: 630px) {
+  main { margin: 0; padding: 16px }
+  h1 { font-size: 22px }
+  .highlights div { font-size: 11px; padding: 0 5px }
+  .highlights b { font-size: clamp(12px,3.6vw,18px) }
+  .criteria { display: block }
+  .criteria div { width: 100%; padding: 4px 8px }
+  .criteria div + div { border: 0 }
+  .stats th small { display: block; margin-left: 0; font-size: 10px }
+  th, td { padding: 7px 4px }
+  table { font-size: 12px }
+  header { font-size: 11px }
+  h2 { font-size: 16px }
+}
+@page { size: A4; margin: 12mm 13mm }
+@media print {
+  body { background: white; font-size: 10pt; print-color-adjust: exact; -webkit-print-color-adjust: exact }
+  main { margin: 0; padding: 0; box-shadow: none; max-width: none }
+  header, footer { font-size: 9pt }
+  h1 { font-size: 22pt }
+  h2 { margin: 13pt 0 6pt; font-size: 13pt; break-after: avoid }
+  .title { margin: 10pt 0 12pt }
+  .highlights { padding: 10pt 0 }
+  .highlights div { font-size: 10pt }
+  .highlights b { font-size: 18pt }
+  .criteria { padding: 8pt 0 }
+  .criteria b { font-size: 12pt }
+  th, td, thead th { padding: 4pt 8pt }
+  table { font-size: 10pt }
+  .stats th small { font-size: 8pt }
+  tr { break-inside: avoid }
+}

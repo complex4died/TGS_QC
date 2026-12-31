@@ -207,6 +207,18 @@ python main.py run -i /data/S3.fastq.gz -s S3 -o output --runtime local \
 
 ## 指标与报告
 
+单样本 HTML 和 A4 PDF 使用同一份 QC JSON，均包含以下三部分。
+
+- **过滤条件**　按实际参数显示读段质量和长度阈值。例如 mean 模式显示「单条读段平均质量 ≥ Q10」，base 模式显示「低于 Q10 的碱基占比 ≤ 40%」。两种模式均单列读段长度，如「读段长度 ≥ 1,000 bp」。
+- **过滤前后统计**　按中英文指标名并列展示 Raw、Clean 和保留率。
+- **分析软件**　仅列出 SeqKit 与 fastplong 的名称、版本和用途。版本从该样本 JSON 的 `software` 字段读取。流程版本和运行环境保留在 JSON 中，供内部追溯。
+
+已有单样本 JSON 可直接生成新版报告，无需重新运行测序数据分析。请使用新的输出目录，避免与旧报告同名。
+
+```bash
+python main.py report -i output/S1/03.QC/S1.QC.json -o reports_v2/S1 --format both
+```
+
 Reads 取自 num_seqs，Bases 取自 sum_len。Q20、Q30、GC、AvgQual 和 N50 均按 SeqKit 表头读取，保留其输出精度。读数保留率和碱基保留率分别为对应 Clean 数值除以 Raw 数值再乘 100。旧表的 Efficient_rate 对应 bases_pct。
 
 最终 JSON 含样本信息、参数、版本、汇总指标、过滤原因和分析耗时（截止统计完成）。可直接用于重建本项目的单样本报告。JSON 不含序列、逐条质量信息或 fastplong 的全部曲线，无法还原 FASTQ 或原版 fastplong 报告。需要保留这些内容时请选 all 或 clean。

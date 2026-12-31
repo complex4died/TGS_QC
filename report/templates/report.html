@@ -8,19 +8,51 @@
 </head>
 <body>
 <main>
-  <header><strong>ONT &nbsp; / &nbsp; TGS QC</strong><span>{{ company }} &nbsp; {{ date }}</span></header>
-  <h1>{{ title }}</h1>
-  <p class="sample">样本 &nbsp; <b>{{ sample }}</b>{% if project %}　项目 &nbsp; {{ project }}{% endif %}</p>
-  <section>{% for label, number in highlights %}
-    <div><small>{{ label }}</small><b>{{ number }}</b></div>
-  {% endfor %}</section>
-  <table>
-    <thead><tr><th>质控指标</th><th>原始数据 · Raw</th><th>过滤后 · Clean</th></tr></thead>
-    <tbody>{% for label, raw, clean in rows %}
-      <tr><th scope="row">{{ label }}</th><td>{{ raw }}</td><td>{{ clean }}</td></tr>
-    {% endfor %}</tbody>
+  <header>
+    <strong>ONT &nbsp; / &nbsp; TGS QC</strong>
+    <span>{% if company %}{{ company }}　/　{% endif %}{{ date }}</span>
+  </header>
+  <div class="title">
+    <h1>{{ title }}</h1>
+    <span>样本编号 <b>{{ sample }}</b></span>
+  </div>
+  {% if project %}<p class="project">项目编号　{{ project }}</p>{% endif %}
+  <section class="highlights" aria-label="质控概览">
+    {% for label, number in highlights %}
+    <div>{{ label }}<b>{{ number }}</b></div>
+    {% endfor %}
+  </section>
+
+  <h2><span>01</span>过滤条件</h2>
+  <div class="criteria">
+    {% for label, value in criteria %}
+    <div>{{ label }}<b>{{ value }}</b></div>
+    {% endfor %}
+  </div>
+
+  <h2 id="stats"><span>02</span>过滤前后统计</h2>
+  <table class="stats" aria-labelledby="stats">
+    <thead><tr><th>质控指标</th><th>原始数据 Raw</th><th>过滤后 Clean</th></tr></thead>
+    <tbody>
+      {% for label, english, raw, clean in rows %}
+      <tr>
+        <th scope="row">{{ label }}<small>{{ english }}</small></th>
+        <td>{{ raw }}</td><td>{{ clean }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
   </table>
-  <footer><p>{{ filters }}</p><p>{{ versions }}</p></footer>
+
+  <h2 id="software"><span>03</span>分析软件</h2>
+  <table class="software" aria-labelledby="software">
+    <thead><tr><th>软件名称</th><th>版本</th><th>用途</th></tr></thead>
+    <tbody>
+      {% for name, version, purpose in software %}
+      <tr><th scope="row">{{ name }}</th><td>{{ version }}</td><td>{{ purpose }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <footer>ONT &nbsp; / &nbsp; {{ sample }}</footer>
 </main>
 </body>
 </html>

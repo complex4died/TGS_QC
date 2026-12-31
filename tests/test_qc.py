@@ -333,6 +333,44 @@ class TestQC(unittest.TestCase):
             paths.finish(summary, "json")
         self.assertTrue(raw.exists())
 
+    def test_report_uses_recorded_filters_and_versions(self):
+        from reportlab.pdfgen.canvas import Canvas
+
+        settings = load_config()["report"]
+        settings.update(title="报告测试", company="测序中心", decimal_places=1)
+        for mode, label, value in (("mean", "单条读段平均质量", "≥ Q12"),
+                                   ("base", "低于 Q12 的碱基占比", "≤ 35%")):
+            with self.subTest(mode=mode):
+                data = example()
+                data["metadata"].update(project_id="Project01", pipeline_version="9.9.9")
+                data["software"]["runtime"] = "docker"
+                data["software"]["seqkit"]["version"] = "2.8.0"
+                data["software"]["fastplong"]["version"] = "0.6.0"
+                data["parameters"]["fastplong"].update(
+                    quality_mode=mode, quality=12, min_length=500, unqualified_percent_limit=35)
+                path = self.root / f"{mode}.QC.json"
+                write_json(data, path)
+                # Capture the text passed to ReportLab without requiring a PDF reader.
+                draw = Canvas.drawString
+                with patch.object(Canvas, "drawString", autospec=True, side_effect=draw) as recorded:
+                    html, pdf = render_report(path, self.root / mode, settings)
+                self.assertTrue(pdf.read_bytes().startswith(b"%PDF"))
+                markup = html.read_text()
+                pdf_text = "".join(call.args[3] for call in recorded.call_args_list)
+                for text in (markup, pdf_text):
+                    for item in (label, value, "≥ 500 bp", "Project01", "报告测试", "测序中心",
+                                 "95.1%", "读段保留率", "分析软件", "SeqKit", "2.8.0",
+                                 "fastplong", "0.6.0", "读段质量与长度过滤"):
+                        self.assertIn(item, text)
+                    for item in ("docker", "9.9.9", "流程调度", "示例报告", "长度至少"):
+                        self.assertNotIn(item, text)
+                    if mode == "base":
+                        self.assertNotIn("单条读段平均质量", text)
+                table = markup.split('class="software"', 1)[1].split("</table>", 1)[0]
+                self.assertEqual(table.count('scope="row"'), 2)
+                self.assertNotIn("TGS QC", table)
+                self.assertEqual(read_json(path), data)
+
     def test_report_and_summary(self):
         from openpyxl import load_workbook
         path = self.root / "S1.QC.json"
