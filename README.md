@@ -2,20 +2,71 @@
 
 面向 ONT 单样本的 FASTQ 清洗、统计与报告工具。支持多分片合并、SeqKit 双阶段统计、fastplong 过滤、按需保留结果、离线重建报告和多样本汇总。
 
-## 安装
+## 环境配置
 
-使用 Python 3.10 及以上版本，支持 macOS 和 Linux。以下命令在项目根目录运行。
+支持 Linux 和 macOS，要求 Python 3.10 或更高版本。以下命令在仓库根目录执行。首次部署可用 `git clone https://github.com/complex4died/TGS_QC.git` 下载项目，再执行 `cd TGS_QC`。
+
+### 1. 创建 Python 环境
+
+推荐在服务器上使用 Conda。仓库中的 `environment.yml` 指定 Python 3.12 和 pip，Python 依赖统一从 `requirements.txt` 安装。
+
+```bash
+conda env create -f environment.yml
+conda activate tgs_qc
+python -m pip check
+python main.py run --help
+python main.py run --show-config
+```
+
+以后重新登录只需执行 `conda activate tgs_qc`。已有同名环境且 Python 版本满足要求时，激活后执行 `python -m pip install -r requirements.txt` 即可补齐依赖。
+
+<details>
+<summary>使用 Python venv 的替代安装方式</summary>
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python main.py --help
+python -m pip check
 ```
 
-默认使用 Docker，请先启动 Docker，并确保配置的镜像可拉取。Mac 使用 Docker Desktop 时，输出目录需允许 Docker 挂载。使用已有 Conda 环境时，将 seqkit 和 fastplong 放入 PATH，加上 `--runtime local`。单独运行 report 和 summary 不需要 Docker、SeqKit 或 fastplong。
+</details>
+
+### 2. 选择 SeqKit 和 fastplong 的运行方式
+
+Python 负责调度、合并、校验和报告生成。只有 `run` 的实际分析需要 SeqKit 和 fastplong。预览配置、重建报告和汇总 JSON 只需要 Python 环境。
+
+**Docker 模式（默认）**　Conda 环境不包含 Docker。先确认当前用户可以使用 Docker，再按 `config/tools.json` 的镜像标签拉取并检查版本。
+
+```bash
+docker info
+docker pull staphb/seqkit:2.13.0
+docker pull staphb/fastplong:0.7.1
+docker run --rm staphb/seqkit:2.13.0 seqkit version
+docker run --rm staphb/fastplong:0.7.1 fastplong --version
+```
+
+如果修改过镜像配置，请相应替换以上标签。使用 Docker Desktop 时，输出目录需允许 Docker 挂载。
+
+**本地模式**　如果服务器已经安装两个工具，激活 Python 环境后用 `seqkit version` 和 `fastplong --version` 检查 PATH。也可以在覆盖配置的 `tools.json` 中指定各自的 `executable` 绝对路径。运行分析时加上 `--runtime local`。Docker 不可用时程序不会自动切换到本地模式。
+
+## 预览参数
+
+`run --help` 按样本与路径、运行环境、过滤条件、输出与保留分组，默认值来自仓库的 JSON 配置。检查本次实际生效的配置请用 `--show-config`，可以省略 `-i`、`-s`、`-o`。该选项只向标准输出写入 JSON，不读取 FASTQ、不创建输出目录，也不启动 Docker。
+
+```bash
+# 项目默认值
+python main.py run --show-config
+
+# 预览 32 线程、仅保留 JSON 的运行配置
+python main.py run --show-config --threads 32 --keep json
+```
+
+输出的 `parameters`、`tools` 和 `report` 是合并后的配置。`effective` 列出实际过滤参数、是否计算 MD5 和报告格式。例如 `--keep json` 会跳过 MD5 和自定义报告，即使默认配置中打开了这些选项。预览不会探测软件版本或检查输入是否存在。
 
 ## 分析一个样本
+
+实际分析只需输入路径、样本名和输出目录。首次试跑建议保留默认的 `--keep all`，方便核对原始统计和日志。请将示例路径替换为自己的单样本目录。
 
 ```bash
 python main.py run -i /data/fastq_pass/barcode01 -s S1 -o output --project-id P01
@@ -41,7 +92,38 @@ python main.py summary -i output -o output/summary.xlsx
 | config/report.json | 标题、单位名称、报告格式和小数位数 |
 | schemas/qc_summary.schema.json | 最终 JSON 的结构与必填字段 |
 
-例如临时切回旧 proGAT 的碱基质量规则：
+### run 参数速查
+
+下表列出仓库初始配置。修改项目 JSON 后，以 `python main.py run --help` 显示的默认值为准。
+
+| 参数 | 默认值 | 作用 |
+| --- | --- | --- |
+| `-i, --input` | 分析必填 | 单样本 FASTQ.gz 文件或目录 |
+| `-s, --sample-id` | 分析必填 | 样本名称 |
+| `-o, --output` | 分析必填 | 输出根目录 |
+| `--project-id` | 留空 | 项目编号 |
+| `-c, --config` | 不覆盖 | 指定包含配置 JSON 的目录 |
+| `--runtime` | docker | docker 或 local |
+| `-t, --threads` | 16 | 线程数，至少 1 |
+| `--min-length` | 1000 | 最短长度，单位 bp |
+| `--quality-mode` | mean | mean 或 base |
+| `--quality` | 10 | Phred 阈值，范围 0–36 |
+| `--format` | both | html、pdf 或 both |
+| `--md5` / `--no-md5` | 开启 | 为保留的 FASTQ 生成校验文件 |
+| `--keep` | all | all、clean、report 或 json |
+| `--json-only` | 关闭 | 等同于 `--keep json`，与 `--keep` 互斥 |
+| `--show-config` | 关闭 | 打印配置并退出 |
+
+例如，若 `my_config/parameters.json` 只包含 `{"threads": 8, "fastplong": {"min_length": 500}}`，下列命令会显示 32 个线程、最短长度 500 bp，其余使用项目默认值。
+
+```bash
+python main.py run -c my_config -t 32 --show-config
+```
+
+### 过滤规则
+
+临时切回旧 proGAT 的碱基质量规则可执行以下命令。
+
 
 ```bash
 python main.py run -i /data/S3 -s S3 -o output --runtime local \

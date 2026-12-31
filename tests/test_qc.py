@@ -1,9 +1,11 @@
 import gzip
 import io
+import json
 import random
 import shutil
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,7 +20,7 @@ from functions.pipeline import run_sample
 from functions.qc_summary import build_qc_summary, summarize, validate_summary
 from functions.seqkit import parse_seqkit
 from functions.utils import read_json, sample_name, write_json
-from main import parse_args, settings
+from main import main, parse_args, settings
 from report.render import render_report
 
 
@@ -78,6 +80,61 @@ class TestQC(unittest.TestCase):
         self.assertEqual(filter_args(p["fastplong"]), ["-l", 700, "-q", 10, "-u", 40])
         with self.assertRaises(ValueError):
             load_config(overrides={"parameters": {"threads": 0}})
+
+    def test_help_tracks_project_defaults(self):
+        defaults = load_config()
+        defaults["parameters"]["threads"] = 29
+        defaults["parameters"]["fastplong"]["min_length"] = 825
+        defaults["parameters"]["output"]["generate_md5"] = False
+        defaults["report"]["format"] = ["pdf"]
+        defaults["tools"]["runtime"] = "local"
+        config_dir = self.root / "config"
+        config_dir.mkdir()
+        for name, values in defaults.items():
+            write_json(values, config_dir / (name + ".json"))
+        for command in ("run", "report"):
+            text = io.StringIO()
+            with patch("functions.config.ROOT", self.root), redirect_stdout(text), self.assertRaises(SystemExit) as result:
+                parse_args([command, "--help"])
+            self.assertEqual(result.exception.code, 0)
+            self.assertIn("默认 pdf", text.getvalue())
+            if command == "run":
+                for value in ("29", "825", "关闭", "local"):
+                    self.assertIn("默认 " + value, text.getvalue())
+
+    def test_preview_only_needs_config(self):
+        text = io.StringIO()
+        with patch("main.run_sample") as run, redirect_stdout(text):
+            self.assertEqual(main(["run", "--show-config"]), 0)
+        run.assert_not_called()
+        data = json.loads(text.getvalue())
+        plan = data.pop("effective")
+        self.assertEqual(data, load_config())
+        self.assertEqual(plan["fastplong_args"], filter_args(data["parameters"]["fastplong"]))
+
+    def test_preview_overrides_without_io(self):
+        write_json({"threads": 8, "fastplong": {"min_length": 500}}, self.root / "parameters.json")
+        text = io.StringIO()
+        result = self.root / "result"
+        with redirect_stdout(text):
+            status = main(["run", "-c", str(self.root), "-t", "32", "--show-config",
+                           "--quality-mode", "base", "--quality", "12", "--json-only",
+                           "-i", "missing.fq.gz", "-s", "S", "-o", str(result)])
+        self.assertEqual(status, 0)
+        self.assertFalse(result.exists())
+        data = json.loads(text.getvalue())
+        self.assertEqual(data["parameters"]["threads"], 32)
+        self.assertEqual(data["effective"], {"fastplong_args": ["-l", 500, "-q", 12, "-u", 40],
+                                             "generate_md5": False, "report_formats": []})
+
+    def test_preview_and_run_validation(self):
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["run", "--show-config", "-t", "0"]), 1)
+            for args in (["run"], ["run", "--show-config", "--keep", "all", "--json-only"],
+                         ["report"], ["summary"]):
+                with self.assertRaises(SystemExit) as error:
+                    parse_args(args)
+                self.assertEqual(error.exception.code, 2)
 
     def test_docker_paths(self):
         runner = ToolRunner(load_config()["tools"], self.root, io.StringIO())
