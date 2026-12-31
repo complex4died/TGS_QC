@@ -15,6 +15,7 @@ data/
 *.md5
 *.log
 *.QC.*
+QC_summary.json
 *.stats.tsv
 *.fastplong.*
 *.xlsx

@@ -8,10 +8,12 @@ from pathlib import Path
 from jsonschema import ValidationError
 
 from functions import __version__
+from functions.cleanup import check_output
 from functions.config import KEEP, RUNTIMES, load_config
 from functions.fastplong import filter_args
+from functions.merge_fastq import plan_samples
 from functions.pipeline import run_sample
-from functions.qc_summary import summarize
+from functions.qc_summary import summarize, summarize_files
 from report.render import render_report
 
 
@@ -21,12 +23,12 @@ def parse_args(argv=None):
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser(
-        "run", help="分析单个样本，可选合并分片", allow_abbrev=False,
-        description="单样本质控。分析时必填 -i、-s、-o，预览配置时可省略。",
+        "run", help="分析单文件或批量分析目录，可选合并分片", allow_abbrev=False,
+        description="分析时必填 -i 和 -o。默认每个文件独立分析，样本 ID 取自文件名。多样本完成后自动汇总。",
         epilog="优先级：命令行 > -c 目录 > 项目 config/。用 run --show-config 查看合并结果。",
     )
     report = commands.add_parser("report", help="由 QC JSON 重新生成报告")
-    summary = commands.add_parser("summary", help="汇总多个 *.QC.json 至 CSV 或 XLSX")
+    summary = commands.add_parser("summary", help="汇总多个 *.QC.json 至 CSV、XLSX 或 JSON")
 
     # Help values are display-only. Unset CLI options must never override -c.
     show_help = "-h" in argv or "--help" in argv
@@ -46,10 +48,11 @@ def parse_args(argv=None):
 
     required = "--show-config" not in argv
     inputs = run.add_argument_group("样本与路径")
-    inputs.add_argument("-i", "--input", type=Path, required=required, help="单个 FASTQ.gz 文件或单样本目录")
+    inputs.add_argument("-i", "--input", type=Path, required=required, help="单个压缩 FASTQ 或目录（当前层每个文件一个样本）")
     inputs.add_argument("--dir_cat", "--dir-cat", action="store_true",
                         help="合并输入目录当前层的所有 .fastq.gz 和 .fq.gz（默认关闭）")
-    inputs.add_argument("-s", "--sample-id", required=required, help="样本名称")
+    inputs.add_argument("-s", "--sample-id",
+                        help="可选，覆盖文件名推导的 ID。--dir_cat 默认用目录名，多样本时请省略")
     inputs.add_argument("-o", "--output", type=Path, required=required, help="输出根目录")
     inputs.add_argument("--project-id", default="", help="项目编号（默认留空）")
 
@@ -88,7 +91,7 @@ def parse_args(argv=None):
     report.add_argument("-i", "--input", required=True, type=Path, help="单个 *.QC.json")
     report.add_argument("-o", "--output", required=True, type=Path, help="报告输出目录")
     summary.add_argument("-i", "--input", required=True, type=Path, help="QC JSON 文件或目录")
-    summary.add_argument("-o", "--output", required=True, type=Path, help="输出 .csv 或 .xlsx 文件")
+    summary.add_argument("-o", "--output", required=True, type=Path, help="输出 .csv、.xlsx 或 .json 文件")
     return parser.parse_args(argv)
 
 
@@ -113,6 +116,28 @@ def settings(args):
     return load_config(args.config, options)
 
 
+def run_inputs(args):
+    config = settings(args)
+    samples = plan_samples(args.input, args.sample_id, dir_cat=args.dir_cat)
+    for _, sample_id in samples:
+        check_output(args.output, sample_id)
+    if len(samples) > 1:
+        extension = "json" if config["parameters"]["output"]["keep"] == "json" else "xlsx"
+        summary = args.output / f"QC_summary.{extension}"
+        if summary.exists() or summary.is_symlink():
+            raise FileExistsError(f"汇总文件已存在，请更换输出目录 {summary}")
+        if any(sample_id == summary.name for _, sample_id in samples):
+            raise ValueError(f"样本 ID 与汇总文件名冲突 {summary.name}")
+
+    results = []
+    for source, sample_id in samples:
+        path = run_sample(source, args.output, sample_id, config, args.project_id, dir_cat=args.dir_cat)
+        results.append(path)
+        print(path, flush=True)
+    if len(samples) > 1:
+        print(summarize_files(results, summary))
+
+
 def main(argv=None):
     try:
         args = parse_args(argv)
@@ -133,8 +158,7 @@ def main(argv=None):
             }
             print(json.dumps(config, ensure_ascii=False, indent=2))
         else:
-            print(run_sample(args.input, args.output, args.sample_id, settings(args),
-                             args.project_id, dir_cat=args.dir_cat))
+            run_inputs(args)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, ValidationError) as exc:
         print(f"TGS QC: {exc}", file=sys.stderr)
         return 1

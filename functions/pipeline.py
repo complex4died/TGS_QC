@@ -15,6 +15,8 @@ from .utils import sample_name, write_json
 def run_sample(source, output, sample, config, project_id="", *, dir_cat=False):
     start = monotonic()
     files = input_files(source, dir_cat=dir_cat)
+    if not dir_cat and len(files) != 1:
+        raise ValueError("run_sample 每次只处理一个样本。请逐文件调用，或用 dir_cat=True 合并分片")
     direct_input = None if dir_cat else files[0].resolve(strict=True)
     paths = Outputs(output, sample_name(sample))
     params = {**config["parameters"], "dir_cat": dir_cat}

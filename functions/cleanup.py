@@ -11,13 +11,20 @@ def identity(path):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+def check_output(output, sample):
+    parent = Path(output).resolve()
+    root = parent / sample_name(sample)
+    compact = parent / f"{sample}.QC.json"
+    for target in (root, compact):
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(f"样本 {sample} 的输出已存在 {target}")
+    return root, compact
+
+
 class Outputs:
     def __init__(self, output, sample):
-        self.parent = Path(output).resolve()
-        self.root = self.parent / sample_name(sample)
-        self.compact = self.parent / f"{sample}.QC.json"
-        if self.compact.exists() or self.compact.is_symlink():
-            raise FileExistsError(self.compact)
+        self.root, self.compact = check_output(output, sample)
+        self.parent = self.root.parent
         self.root.mkdir(parents=True, mode=0o700, exist_ok=False)
         self.files = {}
         self.directories = []

@@ -15,7 +15,7 @@ from functions.cleanup import Outputs
 from functions.config import load_config
 from functions.docker import ToolRunner
 from functions.fastplong import filter_args
-from functions.merge_fastq import input_files, merge_fastq
+from functions.merge_fastq import input_files, merge_fastq, plan_samples
 from functions.pipeline import run_sample
 from functions.qc_summary import build_qc_summary, summarize, validate_summary
 from functions.seqkit import parse_seqkit
@@ -146,6 +146,91 @@ class TestQC(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.command("seqkit", self.root.parent / "foreign")
 
+    def test_automatic_ids_and_overrides(self):
+        source = self.root / "barcode01"
+        source.mkdir()
+        raw = source / "S1.raw_2.fastq.gz"
+        raw.touch()
+        self.assertEqual(plan_samples(raw), [(raw, "S1.raw_2")])
+        self.assertEqual(plan_samples(source), [(raw, "S1.raw_2")])
+        self.assertEqual(plan_samples(raw, "Custom"), [(raw, "Custom")])
+        self.assertEqual(plan_samples(source, "Single"), [(raw, "Single")])
+        self.assertEqual(plan_samples(source, dir_cat=True), [(source, "barcode01")])
+        self.assertEqual(plan_samples(source, "Merged", dir_cat=True), [(source, "Merged")])
+        short = source / "A.2.fq.gz"
+        short.touch()
+        self.assertEqual(plan_samples(source), [(short, "A.2"), (raw, "S1.raw_2")])
+        with self.assertRaisesRegex(ValueError, "-s"):
+            plan_samples(source, "Ambiguous")
+
+    def test_batch_preflight_prevents_partial_runs(self):
+        source, out = self.root / "files", self.root / "out"
+        source.mkdir()
+        for filename in ("A.fastq.gz", "B.fastq.gz", "B.fq.gz"):
+            (source / filename).touch()
+        args = ["run", "-i", str(source), "-o", str(out)]
+        with patch("main.run_sample") as run:
+            error = io.StringIO()
+            with redirect_stderr(error):
+                self.assertEqual(main(args), 1)
+            self.assertIn("B.fastq.gz", error.getvalue())
+            self.assertIn("B.fq.gz", error.getvalue())
+            self.assertFalse(out.exists())
+            (source / "B.fq.gz").rename(source / "bad name.fq.gz")
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(main(args), 1)
+            self.assertFalse(out.exists())
+            (source / "bad name.fq.gz").unlink()
+            out.mkdir()
+            existing = out / "B.QC.json"
+            existing.write_text("previous result")
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(main(args), 1)
+            self.assertEqual(existing.read_text(), "previous result")
+            run.assert_not_called()
+
+    def test_automatic_summary_uses_only_current_results(self):
+        from openpyxl import load_workbook
+
+        source, out = self.root / "input", self.root / "results"
+        make_reads(source)
+        out.mkdir()
+        write_json(example(), out / "previous.QC.json")
+
+        def save_sample(raw, output, sample_id, *args, **kwargs):
+            data = example()
+            data["metadata"]["sample_id"] = sample_id
+            path = output / sample_id / "03.QC" / f"{sample_id}.QC.json"
+            path.parent.mkdir(parents=True)
+            write_json(data, path)
+            return path
+
+        args = ["run", "-i", str(source), "-o", str(out)]
+        with patch("main.run_sample", side_effect=save_sample), redirect_stdout(io.StringIO()):
+            self.assertEqual(main(args), 0)
+        book = load_workbook(out / "QC_summary.xlsx")
+        self.assertEqual([c.value for c in book.active["A"]], ["sample_id", "0", "1"])
+        self.assertEqual(book.active["G3"].value, 220637)
+        book.close()
+        records = read_json(summarize(out, out / "all.json"))
+        self.assertEqual(records["sample_count"], 3)
+
+    def test_batch_failure_does_not_publish_partial_summary(self):
+        source, out = self.root / "input", self.root / "out"
+        make_reads(source)
+        args = ["run", "-i", str(source), "-o", str(out)]
+        with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            with patch("main.run_sample", side_effect=[Path("first.QC.json"), ValueError("failed")]):
+                self.assertEqual(main(args), 1)
+            target = out / "QC_summary.xlsx"
+            self.assertFalse(target.exists())
+            out.mkdir()
+            target.write_bytes(b"previous")
+            with patch("main.run_sample") as run:
+                self.assertEqual(main(args), 1)
+                run.assert_not_called()
+            self.assertEqual(target.read_bytes(), b"previous")
+
     def test_directory_merge_is_explicit(self):
         source = self.root / "in"
         make_reads(source)
@@ -264,6 +349,45 @@ class TestQC(unittest.TestCase):
         write_json(data, self.root / "dup.QC.json")
         with self.assertRaises(ValueError):
             summarize(self.root, self.root / "summary.csv")
+
+    @unittest.skipUnless(shutil.which("seqkit") and shutil.which("fastplong"), "requires local tools")
+    def test_cli_batch_and_merged_directory(self):
+        source = self.root / "barcode12"
+        make_reads(source)
+        first = (source / "0.fastq.gz").rename(source / "Sample.01.fastq.gz")
+        (source / "1.fastq.gz").rename(source / "Sample_02.fq.gz")
+        (source / "readme.txt").touch()
+        make_reads(source / "nested")
+        original = {p: p.read_bytes() for p in source.iterdir() if p.is_file()}
+        cases = [
+            (first, [], {"Sample.01": 1}),
+            (first, ["-s", "Manual"], {"Manual": 1}),
+            (source, [], {"Sample.01": 1, "Sample_02": 1}),
+            (source, ["--dir_cat"], {"barcode12": 2}),
+            (source, ["--dir-cat", "-s", "Combined"], {"Combined": 2}),
+        ]
+        for index, (raw, extra, expected) in enumerate(cases):
+            with self.subTest(raw=raw, options=extra), redirect_stdout(io.StringIO()) as stdout:
+                out = self.root / f"batch_{index}"
+                self.assertEqual(main(["run", "-i", str(raw), "-o", str(out), "--runtime", "local",
+                                       "-t", "2", "--keep", "json", "--project-id", "P1", *extra]), 0)
+                paths = [out / f"{name}.QC.json" for name in expected]
+                if len(expected) > 1:
+                    paths.append(out / "QC_summary.json")
+                    batch = read_json(paths[-1])
+                    self.assertEqual(batch["sample_count"], 2)
+                    self.assertEqual([row["sample_id"] for row in batch["samples"]], list(expected))
+                    self.assertEqual([row["raw_reads"] for row in batch["samples"]], [4, 4])
+                self.assertEqual(sorted(out.iterdir()), sorted(paths))
+                self.assertEqual(stdout.getvalue().splitlines(), list(map(str, paths)))
+                for name, count in expected.items():
+                    data = validate_summary(read_json(out / f"{name}.QC.json"))
+                    self.assertEqual(data["metadata"]["sample_id"], name)
+                    self.assertEqual(data["metadata"]["project_id"], "P1")
+                    self.assertEqual(data["metadata"]["input_files"], count)
+                    self.assertEqual(data["raw_data"]["reads"], count * 4)
+                    self.assertEqual(data["clean_data"]["reads"], count * 2)
+        self.assertEqual({p: p.read_bytes() for p in source.iterdir() if p.is_file()}, original)
 
     @unittest.skipUnless(shutil.which("seqkit") and shutil.which("fastplong"), "requires local tools")
     def test_direct_single_input(self):

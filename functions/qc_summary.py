@@ -6,7 +6,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator, FormatChecker
 
 from . import __version__
-from .utils import ROOT, read_json, sample_name
+from .utils import ROOT, read_json, sample_name, write_json
 
 VALIDATOR = Draft202012Validator(read_json(ROOT / "schemas/qc_summary.schema.json"),
                                  format_checker=FormatChecker())
@@ -81,8 +81,16 @@ def write_table(data, path):
 def summarize(source, output):
     source, output = Path(source), Path(output)
     files = sorted(source.rglob("*.QC.json")) if source.is_dir() else [source]
-    if not files or output.suffix not in (".csv", ".xlsx"):
-        raise ValueError("需要 *.QC.json 输入，以及 .csv 或 .xlsx 输出")
+    return summarize_files(files, output)
+
+
+def summarize_files(files, output):
+    """Summarize an explicit set of sample results, excluding other runs."""
+    output = Path(output)
+    if not files or output.suffix not in (".csv", ".xlsx", ".json"):
+        raise ValueError("需要 *.QC.json 输入，以及 .csv、.xlsx 或 .json 输出")
+    if output.name.endswith(".QC.json"):
+        raise ValueError("*.QC.json 为单样本结果专用后缀，请使用 QC_summary.json 等文件名")
     header = ["sample_id", "project_id", "analysis_date", "quality_mode", "quality", "min_length"]
     header += [f"{prefix}_{k}" for prefix in ("raw", "clean") for k in METRICS]
     rows = [header + ["reads_retention_pct", "bases_retention_pct"]]
@@ -95,14 +103,17 @@ def summarize(source, output):
             raise ValueError(f"重复项目和样本 {key}")
         seen.add(key)
         project = meta["project_id"]
-        if project.lstrip().startswith(("=", "+", "-", "@")):
+        if output.suffix != ".json" and project.lstrip().startswith(("=", "+", "-", "@")):
             project = "'" + project
         row = [meta["sample_id"], project, meta["analysis_date"], params["quality_mode"],
                params["quality"], params["min_length"]]
         row.extend(data[stage][k] for stage in ("raw_data", "clean_data") for k in METRICS)
         rows.append(row + [data["retention"]["reads_pct"], data["retention"]["bases_pct"]])
     output.parent.mkdir(parents=True, exist_ok=True)
-    if output.suffix == ".csv":
+    if output.suffix == ".json":
+        samples = [dict(zip(rows[0], row)) for row in rows[1:]]
+        write_json({"sample_count": len(samples), "samples": samples}, output)
+    elif output.suffix == ".csv":
         with output.open("x", encoding="utf-8-sig", newline="") as stream:
             csv.writer(stream).writerows(rows)
     else:

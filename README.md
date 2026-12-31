@@ -1,6 +1,6 @@
 # TGS QC
 
-面向 ONT 单样本的 FASTQ 清洗、统计与报告工具。支持多分片合并、SeqKit 双阶段统计、fastplong 过滤、按需保留结果、离线重建报告和多样本汇总。
+面向 ONT 单样本和多样本的 FASTQ 清洗、统计与报告工具。支持多分片合并、SeqKit 双阶段统计、fastplong 过滤、按需保留结果、离线重建报告和多样本汇总。
 
 ## 环境配置
 
@@ -64,37 +64,68 @@ python main.py run --show-config --threads 32 --keep json
 
 输出的 `parameters`、`tools` 和 `report` 是合并后的配置。`effective` 列出是否合并分片、实际过滤参数、是否计算 MD5 和报告格式。例如 `--keep json` 会跳过 MD5 和自定义报告，即使默认配置中打开了这些选项。预览不会探测软件版本或检查输入是否存在。
 
-## 分析一个样本
+## 输入与样本命名
 
-默认直接读取一个压缩 FASTQ，不复制原文件。**之前对多分片目录运行的命令需要补上 `--dir_cat`**。首次试跑建议保留默认的 `--keep all`，方便核对原始统计和日志。
+实际分析只需 `-i` 和 `-o`。默认每个压缩 FASTQ 文件代表一个独立样本。**同一样本的多个下机分片需要加 `--dir_cat`**，否则每个分片都会单独出结果。
 
-| `-i` 输入 | 不加开关 | 加 `--dir_cat` |
+| 输入 | 默认样本 ID | 能否用 `-s` 覆盖 |
 | --- | --- | --- |
-| 一个文件 | 直接分析该文件 | 提示改用目录 |
-| 目录内只有一个匹配文件 | 直接分析该文件 | 生成一份 Raw FASTQ 后分析 |
-| 目录内有多个匹配文件 | 提示指定单个文件或开启合并 | 合并为一个样本后分析 |
-| 目录内没有匹配文件 | 报错 | 报错 |
+| 文件 `S1.raw.fastq.gz` | `S1.raw` | 可以 |
+| 目录中只有 `A.fq.gz` | `A` | 可以 |
+| 目录中有 `A.fastq.gz`、`B.fq.gz` | 分别为 `A`、`B` | 不可以，两个文件需要各自的 ID |
+| 目录 `barcode03/` 加 `--dir_cat` | 合并为 `barcode03` | 可以 |
 
-`--dir_cat` 是无须赋值的开关，也可写成 `--dir-cat`。它只合并目录当前层的 `.fastq.gz` 和 `.fq.gz`，按文件名排序，不进入子目录。请确认所有分片都来自同一样本，避免将不同 barcode 合并。
+目录只匹配当前层的 `.fastq.gz` 和 `.fq.gz`，按文件名排序，忽略其他文件和子目录。去掉完整后缀后保留名称中的点、连字符和下划线。样本 ID 必须以英文字母或数字开头，最长 100 个字符。空目录、非法 ID、重复 ID（如同时存在 `S1.fastq.gz` 和 `S1.fq.gz`）或已有同名结果都会在分析前报错。
+
+### 单文件
 
 ```bash
-# 单文件，直接读取
-python main.py run -i /data/S1.fastq.gz -s S1 -o output --project-id P01
+# 样本 ID 为 S1.raw
+python main.py run -i /data/S1.raw.fastq.gz -o output
 
-# 同一个 barcode 的多个分片，合并后分析
-python main.py run -i /data/fastq_pass/barcode02 -s S2 -o output --dir_cat
-
-# 合并后分析，仅保留 QC JSON，再由 JSON 重建报告
-python main.py run -i /data/fastq_pass/barcode03 -s S3 -o output --dir_cat --keep json
-python main.py report -i output/S3.QC.json -o output/S3-report --format both
-python main.py summary -i output -o output/summary.xlsx
+# 手动指定样本 ID 为 S1
+python main.py run -i /data/S1.raw.fastq.gz -s S1 -o renamed
 ```
 
-- 要求标准四行 FASTQ，分片末尾有换行。最终 JSON 中的 `parameters.dir_cat` 记录是否启用了合并，`metadata.input_files` 记录输入文件数。
-- `-s` 使用英文字母或数字开头的样本名，最多 100 字符，允许下划线、点和连字符。每次运行只处理一个样本。
-- 不覆盖已有样本目录或同名 QC JSON。若失败，先查看样本目录下的 logs/pipeline.log，重试请换输出目录。单独生成报告或汇总也需指定未占用的文件名。
-- 汇总递归查找 `*.QC.json`，同一项目内不允许重复样本名。支持 .csv 和 .xlsx。
-- 建议输入和输出目录分离。使用 `--dir_cat` 时需为合并文件和清洗文件预留磁盘空间。输出文件系统需要支持硬链接。
+### 多个独立样本
+
+```bash
+python main.py run -i /data/samples -o output_batch --project-id P01
+```
+
+程序逐个分析样本，保留每个样本的结果。所有样本成功后，输出根目录会自动生成本批次汇总。汇总中每个样本占一行，包含样本和项目信息、过滤参数、Raw 与 Clean 的 Reads、Bases、长度、N50、Q20、Q30、AvgQual、GC 以及两种保留率。不同样本的 reads 不会拼接。
+
+| 保留策略 | 每个样本的 QC JSON，以 A 为例 | 多样本自动汇总 |
+| --- | --- | --- |
+| `all`、`clean`、`report` | `output_batch/A/03.QC/A.QC.json` | `output_batch/QC_summary.xlsx` |
+| `json` | `output_batch/A.QC.json` | `output_batch/QC_summary.json` |
+
+自动汇总只包含本次运行产生的结果。若某个样本失败，程序停止，保留已完成的结果和失败现场，不发布不完整的汇总表。检查失败样本的 `logs/pipeline.log`，重试请换输出目录。单样本分析和合并分片模式不额外生成批次汇总。
+
+```bash
+# 仅保留每个样本的 QC JSON 和一份汇总 JSON
+python main.py run -i /data/samples -o json_batch --keep json
+
+# 需要电子表格时，可从各样本 JSON 重新汇总
+python main.py summary -i json_batch -o json_batch/summary.xlsx
+```
+
+汇总 JSON 的 `sample_count` 为样本数，`samples` 为各样本的统计记录。手动执行 `summary` 时会递归查找目录内全部 `*.QC.json` 单样本文件，不重复读取 `QC_summary.json`。同一项目内不得有重复样本名。手动汇总支持 `.csv`、`.xlsx` 和 `.json`，请使用未被占用的文件名。
+
+### 同一样本的多个分片
+
+```bash
+# 合并为一个样本，默认 ID 为 barcode03
+python main.py run -i /data/fastq_pass/barcode03 -o merged --dir_cat
+
+# 指定合并后的样本 ID 为 S3，仅保留 QC JSON，再重建报告
+python main.py run -i /data/fastq_pass/barcode03 -s S3 -o output --dir_cat --keep json
+python main.py report -i output/S3.QC.json -o output/S3-report --format both
+```
+
+`--dir_cat` 也可以写成 `--dir-cat`，只接受目录。请确认该目录下所有分片都属于同一样本。要求标准四行 FASTQ，分片末尾有换行。每份单样本 JSON 的 `parameters.dir_cat` 记录是否合并，`metadata.input_files` 记录该样本的输入文件数。
+
+建议输入和输出目录分离。合并时需为合并文件和清洗文件预留磁盘空间。输出文件系统需要支持硬链接。
 
 ## 参数与版本
 
@@ -113,9 +144,9 @@ python main.py summary -i output -o output/summary.xlsx
 
 | 参数 | 默认值 | 作用 |
 | --- | --- | --- |
-| `-i, --input` | 分析必填 | 单样本 FASTQ.gz 文件或目录 |
+| `-i, --input` | 分析必填 | 压缩 FASTQ 文件或目录 |
 | `--dir_cat` / `--dir-cat` | 关闭 | 按文件名顺序合并当前目录中的压缩 FASTQ 分片 |
-| `-s, --sample-id` | 分析必填 | 样本名称 |
+| `-s, --sample-id` | 文件名去后缀，合并时取目录名 | 只在单样本或合并模式下可覆盖 |
 | `-o, --output` | 分析必填 | 输出根目录 |
 | `--project-id` | 留空 | 项目编号 |
 | `-c, --config` | 不覆盖 | 指定包含配置 JSON 的目录 |
