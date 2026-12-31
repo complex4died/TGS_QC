@@ -6,27 +6,27 @@ from .checksum import generate_md5
 from .cleanup import Outputs
 from .docker import ToolRunner
 from .fastplong import run_fastplong
-from .merge_fastq import input_files, merge_fastq
+from .merge_fastq import input_files, merge_fastq, validate_fastq
 from .qc_summary import build_qc_summary, write_table
 from .seqkit import parse_seqkit, run_seqkit
 from .utils import sample_name, write_json
 
 
-def run_sample(source, output, sample, config, project_id=""):
+def run_sample(source, output, sample, config, project_id="", *, dir_cat=False):
     start = monotonic()
-    files = input_files(source)
+    files = input_files(source, dir_cat=dir_cat)
+    direct_input = None if dir_cat else files[0].resolve(strict=True)
     paths = Outputs(output, sample_name(sample))
-    params = config["parameters"]
+    params = {**config["parameters"], "dir_cat": dir_cat}
     keep = params["output"]["keep"]
     log_path = paths.logs / "pipeline.log"
     with log_path.open("x", encoding="utf-8") as log:
         try:
-            runner = ToolRunner(config["tools"], paths.root, log)
+            runner = ToolRunner(config["tools"], paths.root, log, input_file=direct_input)
             versions = runner.versions()
             config_file = paths.logs / "config.json"
-            write_json(config, config_file)
+            write_json({**config, "parameters": params}, config_file)
             paths.record(config_file, ("clean", "report"))
-            raw = paths.raw / f"{sample}.raw.fastq.gz"
             clean = paths.clean / f"{sample}.clean.fastq.gz"
             html = paths.qc / f"{sample}.fastplong.html"
             fp_json = paths.qc / f"{sample}.fastplong.json"
@@ -37,8 +37,13 @@ def run_sample(source, output, sample, config, project_id=""):
                 paths.record(target, ("clean",))
                 return parse_seqkit(target)
 
-            print(f"Merging {len(files)} file(s)", file=log, flush=True)
-            paths.record(merge_fastq(files, raw))
+            if dir_cat:
+                print(f"Merging {len(files)} file(s)", file=log, flush=True)
+                raw = paths.record(merge_fastq(files, paths.raw / f"{sample}.raw.fastq.gz"))
+            else:
+                raw = direct_input
+                print(f"Reading single FASTQ: {raw.name}", file=log, flush=True)
+                validate_fastq(raw)
             raw_stats = stats(raw, "raw")
             fp = run_fastplong(runner, raw, clean, html, fp_json, params)
             paths.record(clean, ("clean",))
@@ -49,7 +54,7 @@ def run_sample(source, output, sample, config, project_id=""):
             clean_stats = stats(clean, "clean")
             if params["output"]["generate_md5"]:
                 if keep == "all":
-                    paths.record(generate_md5(raw))
+                    paths.record(generate_md5(raw, output_dir=paths.raw))
                 if keep in ("all", "clean"):
                     paths.record(generate_md5(clean), ("clean",))
 

@@ -27,6 +27,7 @@
       "type": "object", "required": ["threads", "fastplong"],
       "properties": {
         "threads": {"type": "integer", "minimum": 1},
+        "dir_cat": {"type": "boolean"},
         "fastplong": {
           "type": "object",
           "required": ["min_length", "quality_mode", "quality", "unqualified_percent_limit"],

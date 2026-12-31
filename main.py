@@ -21,7 +21,7 @@ def parse_args(argv=None):
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser(
-        "run", help="合并并分析单个样本", allow_abbrev=False,
+        "run", help="分析单个样本，可选合并分片", allow_abbrev=False,
         description="单样本质控。分析时必填 -i、-s、-o，预览配置时可省略。",
         epilog="优先级：命令行 > -c 目录 > 项目 config/。用 run --show-config 查看合并结果。",
     )
@@ -46,7 +46,9 @@ def parse_args(argv=None):
 
     required = "--show-config" not in argv
     inputs = run.add_argument_group("样本与路径")
-    inputs.add_argument("-i", "--input", type=Path, required=required, help="单样本 FASTQ.gz 文件或分片目录")
+    inputs.add_argument("-i", "--input", type=Path, required=required, help="单个 FASTQ.gz 文件或单样本目录")
+    inputs.add_argument("--dir_cat", "--dir-cat", action="store_true",
+                        help="合并输入目录当前层的所有 .fastq.gz 和 .fq.gz（默认关闭）")
     inputs.add_argument("-s", "--sample-id", required=required, help="样本名称")
     inputs.add_argument("-o", "--output", type=Path, required=required, help="输出根目录")
     inputs.add_argument("--project-id", default="", help="项目编号（默认留空）")
@@ -124,13 +126,15 @@ def main(argv=None):
             params = config["parameters"]
             output = params["output"]
             config["effective"] = {
+                "dir_cat": args.dir_cat,
                 "fastplong_args": filter_args(params["fastplong"]),
                 "generate_md5": output["generate_md5"] and output["keep"] in ("all", "clean"),
                 "report_formats": [] if output["keep"] == "json" else config["report"]["format"],
             }
             print(json.dumps(config, ensure_ascii=False, indent=2))
         else:
-            print(run_sample(args.input, args.output, args.sample_id, settings(args), args.project_id))
+            print(run_sample(args.input, args.output, args.sample_id, settings(args),
+                             args.project_id, dir_cat=args.dir_cat))
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, ValidationError) as exc:
         print(f"TGS QC: {exc}", file=sys.stderr)
         return 1

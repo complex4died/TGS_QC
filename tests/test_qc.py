@@ -15,7 +15,7 @@ from functions.cleanup import Outputs
 from functions.config import load_config
 from functions.docker import ToolRunner
 from functions.fastplong import filter_args
-from functions.merge_fastq import merge_fastq
+from functions.merge_fastq import input_files, merge_fastq
 from functions.pipeline import run_sample
 from functions.qc_summary import build_qc_summary, summarize, validate_summary
 from functions.seqkit import parse_seqkit
@@ -110,6 +110,7 @@ class TestQC(unittest.TestCase):
         data = json.loads(text.getvalue())
         plan = data.pop("effective")
         self.assertEqual(data, load_config())
+        self.assertFalse(plan["dir_cat"])
         self.assertEqual(plan["fastplong_args"], filter_args(data["parameters"]["fastplong"]))
 
     def test_preview_overrides_without_io(self):
@@ -119,12 +120,13 @@ class TestQC(unittest.TestCase):
         with redirect_stdout(text):
             status = main(["run", "-c", str(self.root), "-t", "32", "--show-config",
                            "--quality-mode", "base", "--quality", "12", "--json-only",
-                           "-i", "missing.fq.gz", "-s", "S", "-o", str(result)])
+                           "--dir_cat", "-i", "missing_dir", "-s", "S", "-o", str(result)])
         self.assertEqual(status, 0)
         self.assertFalse(result.exists())
         data = json.loads(text.getvalue())
         self.assertEqual(data["parameters"]["threads"], 32)
-        self.assertEqual(data["effective"], {"fastplong_args": ["-l", 500, "-q", 12, "-u", 40],
+        self.assertEqual(data["effective"], {"dir_cat": True,
+                                             "fastplong_args": ["-l", 500, "-q", 12, "-u", 40],
                                              "generate_md5": False, "report_formats": []})
 
     def test_preview_and_run_validation(self):
@@ -143,6 +145,50 @@ class TestQC(unittest.TestCase):
         self.assertEqual(cmd[-1], "folder/file.fq.gz")
         with self.assertRaises(ValueError):
             runner.command("seqkit", self.root.parent / "foreign")
+
+    def test_directory_merge_is_explicit(self):
+        source = self.root / "in"
+        make_reads(source)
+        first = source / "0.fastq.gz"
+        second = (source / "1.fastq.gz").rename(source / "1.fq.gz")
+        (source / "notes.txt").write_text("ignored")
+        make_reads(source / "nested")
+        out = self.root / "out"
+        args = ["run", "-i", str(source), "-s", "S", "-o", str(out)]
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            self.assertEqual(main(args), 1)
+        self.assertIn("--dir_cat", errors.getvalue())
+        self.assertFalse(out.exists())
+        with patch("main.run_sample") as run, redirect_stdout(io.StringIO()):
+            self.assertEqual(main(args + ["--dir_cat"]), 0)
+            self.assertTrue(run.call_args.kwargs["dir_cat"])
+        self.assertEqual(input_files(first), [first])
+        with self.assertRaisesRegex(ValueError, "--dir_cat"):
+            input_files(first, dir_cat=True)
+        files = input_files(source, dir_cat=True)
+        self.assertEqual(files, [first, second])
+        merged = merge_fastq(files, self.root / "merged.fastq.gz")
+        self.assertEqual(merged.read_bytes(), first.read_bytes() + second.read_bytes())
+        second.unlink()
+        self.assertEqual(input_files(source), [first])
+        first.unlink()
+        with self.assertRaises(ValueError):
+            input_files(source, dir_cat=True)
+
+    def test_docker_single_input_is_read_only(self):
+        raw = self.root / "external reads.fq.gz"
+        raw.touch()
+        workspace = self.root / "output"
+        runner = ToolRunner(load_config()["tools"], workspace, io.StringIO(), input_file=raw)
+        mount = f"{raw}:/input.fastq.gz:ro"
+        for tool in ("seqkit", "fastplong"):
+            cmd = runner.command(tool, raw)
+            self.assertIn(mount, cmd)
+            self.assertEqual(cmd[-1], "/input.fastq.gz")
+        self.assertNotIn(mount, runner.command("seqkit", "version"))
+        with self.assertRaises(ValueError):
+            runner.command("seqkit", self.root / "other.fq.gz")
 
     def test_invalid_sample_and_corrupt_input(self):
         for value in ["..", "a/b", ".", "-flag", "a\n"]:
@@ -220,6 +266,30 @@ class TestQC(unittest.TestCase):
             summarize(self.root, self.root / "summary.csv")
 
     @unittest.skipUnless(shutil.which("seqkit") and shutil.which("fastplong"), "requires local tools")
+    def test_direct_single_input(self):
+        source = self.root / "reads"
+        make_reads(source)
+        raw = source / "0.fastq.gz"
+        original = {p: p.read_bytes() for p in source.iterdir()}
+        cfg = load_config(overrides={"tools": {"runtime": "local"}, "parameters": {"threads": 2}})
+        for keep in ("all", "json"):
+            cfg["parameters"]["output"]["keep"] = keep
+            out = self.root / keep
+            with patch("functions.pipeline.merge_fastq", side_effect=AssertionError("unexpected cat")):
+                result = run_sample(raw, out, "Single", cfg)
+            data = read_json(result)
+            self.assertFalse(data["parameters"]["dir_cat"])
+            self.assertEqual(data["metadata"]["input_files"], 1)
+            self.assertEqual(data["raw_data"]["reads"], 4)
+            self.assertEqual(data["clean_data"]["reads"], 2)
+            self.assertFalse(list(out.rglob("*.raw.fastq.gz")))
+            if keep == "all":
+                self.assertTrue((out / "Single/01.RawData/0.fastq.gz.md5").is_file())
+            else:
+                self.assertEqual(list(out.iterdir()), [result])
+        self.assertEqual({p: p.read_bytes() for p in source.iterdir()}, original)
+
+    @unittest.skipUnless(shutil.which("seqkit") and shutil.which("fastplong"), "requires local tools")
     def test_real_pipeline(self):
         source = self.root / "input"
         make_reads(source)
@@ -229,8 +299,10 @@ class TestQC(unittest.TestCase):
             with self.subTest(mode=mode):
                 output = self.root / mode
                 cfg["parameters"]["output"]["keep"] = mode
-                final = run_sample(source, output, "S1", cfg)
+                final = run_sample(source, output, "S1", cfg, dir_cat=True)
                 data = validate_summary(read_json(final))
+                self.assertTrue(data["parameters"]["dir_cat"])
+                self.assertEqual(data["metadata"]["input_files"], 2)
                 self.assertEqual(data["raw_data"]["reads"], 8)
                 self.assertEqual(data["clean_data"]["reads"], 4)
                 self.assertEqual(data["clean_data"]["bases"], 4802)
@@ -242,14 +314,14 @@ class TestQC(unittest.TestCase):
                 if mode == "json":
                     self.assertEqual(list(output.iterdir()), [output / "S1.QC.json"])
                 with self.assertRaises(FileExistsError):
-                    run_sample(source, output, "S1", cfg)
+                    run_sample(source, output, "S1", cfg, dir_cat=True)
         cfg["parameters"]["fastplong"]["quality_mode"] = "base"
-        legacy = run_sample(source, self.root / "legacy", "S1", cfg)
+        legacy = run_sample(source, self.root / "legacy", "S1", cfg, dir_cat=True)
         self.assertEqual(read_json(legacy)["clean_data"]["reads"], 4)
         cfg["parameters"]["output"]["keep"] = "report"
         with patch("functions.pipeline.render_report", side_effect=RuntimeError("report failed")):
             with self.assertRaises(RuntimeError):
-                run_sample(source, self.root / "fail", "S1", cfg)
+                run_sample(source, self.root / "fail", "S1", cfg, dir_cat=True)
         self.assertTrue(list((self.root / "fail").rglob("*.raw.fastq.gz")))
         self.assertFalse(list((self.root / "fail").rglob("*.QC.json")))
         self.assertEqual({p: p.read_bytes() for p in source.iterdir()}, original)

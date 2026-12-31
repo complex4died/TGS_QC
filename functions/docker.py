@@ -7,10 +7,11 @@ from pathlib import Path
 
 
 class ToolRunner:
-    def __init__(self, settings, workspace, log):
+    def __init__(self, settings, workspace, log, *, input_file=None):
         self.runtime = settings["runtime"]
         self.tools = settings["tools"]
         self.root = Path(workspace).resolve()
+        self.input_file = input_file.resolve(strict=True) if input_file is not None else None
         self.log = log
 
     def command(self, name, *args):
@@ -21,12 +22,17 @@ class ToolRunner:
                 "docker", "run", "--rm", "--network", "none",
                 "--user", f"{os.getuid()}:{os.getgid()}",
                 "-v", f"{self.root}:/work", "-w", "/work",
-                f"{spec['image']}:{spec['version']}",
             ]
+            if self.input_file is not None and self.input_file in args:
+                command.extend(["-v", f"{self.input_file}:/input.fastq.gz:ro"])
+            command.append(f"{spec['image']}:{spec['version']}")
         command.append(spec["executable"])
         for arg in args:
             if isinstance(arg, Path):
-                arg = arg.resolve().relative_to(self.root)
+                if arg == self.input_file:
+                    arg = "/input.fastq.gz" if self.runtime == "docker" else self.input_file
+                else:
+                    arg = arg.resolve().relative_to(self.root)
             command.append(str(arg))
         return command
 

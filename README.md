@@ -46,7 +46,7 @@ docker run --rm staphb/seqkit:2.13.0 seqkit version
 docker run --rm staphb/fastplong:0.7.1 fastplong --version
 ```
 
-如果修改过镜像配置，请相应替换以上标签。使用 Docker Desktop 时，输出目录需允许 Docker 挂载。
+如果修改过镜像配置，请相应替换以上标签。使用 Docker Desktop 时，输出目录和直接读取的单个输入文件需允许 Docker 挂载。
 
 **本地模式**　如果服务器已经安装两个工具，激活 Python 环境后用 `seqkit version` 和 `fastplong --version` 检查 PATH。也可以在覆盖配置的 `tools.json` 中指定各自的 `executable` 绝对路径。运行分析时加上 `--runtime local`。Docker 不可用时程序不会自动切换到本地模式。
 
@@ -62,24 +62,39 @@ python main.py run --show-config
 python main.py run --show-config --threads 32 --keep json
 ```
 
-输出的 `parameters`、`tools` 和 `report` 是合并后的配置。`effective` 列出实际过滤参数、是否计算 MD5 和报告格式。例如 `--keep json` 会跳过 MD5 和自定义报告，即使默认配置中打开了这些选项。预览不会探测软件版本或检查输入是否存在。
+输出的 `parameters`、`tools` 和 `report` 是合并后的配置。`effective` 列出是否合并分片、实际过滤参数、是否计算 MD5 和报告格式。例如 `--keep json` 会跳过 MD5 和自定义报告，即使默认配置中打开了这些选项。预览不会探测软件版本或检查输入是否存在。
 
 ## 分析一个样本
 
-实际分析只需输入路径、样本名和输出目录。首次试跑建议保留默认的 `--keep all`，方便核对原始统计和日志。请将示例路径替换为自己的单样本目录。
+默认直接读取一个压缩 FASTQ，不复制原文件。**之前对多分片目录运行的命令需要补上 `--dir_cat`**。首次试跑建议保留默认的 `--keep all`，方便核对原始统计和日志。
+
+| `-i` 输入 | 不加开关 | 加 `--dir_cat` |
+| --- | --- | --- |
+| 一个文件 | 直接分析该文件 | 提示改用目录 |
+| 目录内只有一个匹配文件 | 直接分析该文件 | 生成一份 Raw FASTQ 后分析 |
+| 目录内有多个匹配文件 | 提示指定单个文件或开启合并 | 合并为一个样本后分析 |
+| 目录内没有匹配文件 | 报错 | 报错 |
+
+`--dir_cat` 是无须赋值的开关，也可写成 `--dir-cat`。它只合并目录当前层的 `.fastq.gz` 和 `.fq.gz`，按文件名排序，不进入子目录。请确认所有分片都来自同一样本，避免将不同 barcode 合并。
 
 ```bash
-python main.py run -i /data/fastq_pass/barcode01 -s S1 -o output --project-id P01
-python main.py run -i /data/fastq_pass/barcode02 -s S2 -o output --keep json
-python main.py report -i output/S2.QC.json -o output/S2-report --format both
+# 单文件，直接读取
+python main.py run -i /data/S1.fastq.gz -s S1 -o output --project-id P01
+
+# 同一个 barcode 的多个分片，合并后分析
+python main.py run -i /data/fastq_pass/barcode02 -s S2 -o output --dir_cat
+
+# 合并后分析，仅保留 QC JSON，再由 JSON 重建报告
+python main.py run -i /data/fastq_pass/barcode03 -s S3 -o output --dir_cat --keep json
+python main.py report -i output/S3.QC.json -o output/S3-report --format both
 python main.py summary -i output -o output/summary.xlsx
 ```
 
-- `-i` 接受一个 .fastq.gz / .fq.gz 文件，或仅包含同一样本各分片的目录。只读取当前层，按文件名排序。请勿将多个 barcode 混放。要求标准四行 FASTQ，分片末尾有换行。
+- 要求标准四行 FASTQ，分片末尾有换行。最终 JSON 中的 `parameters.dir_cat` 记录是否启用了合并，`metadata.input_files` 记录输入文件数。
 - `-s` 使用英文字母或数字开头的样本名，最多 100 字符，允许下划线、点和连字符。每次运行只处理一个样本。
 - 不覆盖已有样本目录或同名 QC JSON。若失败，先查看样本目录下的 logs/pipeline.log，重试请换输出目录。单独生成报告或汇总也需指定未占用的文件名。
 - 汇总递归查找 `*.QC.json`，同一项目内不允许重复样本名。支持 .csv 和 .xlsx。
-- 建议输入和输出目录分离。执行期间仍需要存放合并及清洗文件的磁盘空间。输出文件系统需要支持硬链接。
+- 建议输入和输出目录分离。使用 `--dir_cat` 时需为合并文件和清洗文件预留磁盘空间。输出文件系统需要支持硬链接。
 
 ## 参数与版本
 
@@ -99,6 +114,7 @@ python main.py summary -i output -o output/summary.xlsx
 | 参数 | 默认值 | 作用 |
 | --- | --- | --- |
 | `-i, --input` | 分析必填 | 单样本 FASTQ.gz 文件或目录 |
+| `--dir_cat` / `--dir-cat` | 关闭 | 按文件名顺序合并当前目录中的压缩 FASTQ 分片 |
 | `-s, --sample-id` | 分析必填 | 样本名称 |
 | `-o, --output` | 分析必填 | 输出根目录 |
 | `--project-id` | 留空 | 项目编号 |
@@ -126,7 +142,7 @@ python main.py run -c my_config -t 32 --show-config
 
 
 ```bash
-python main.py run -i /data/S3 -s S3 -o output --runtime local \
+python main.py run -i /data/S3.fastq.gz -s S3 -o output --runtime local \
   --quality-mode base --quality 10 --min-length 1000 -t 8 --keep clean
 ```
 
@@ -141,7 +157,7 @@ python main.py run -i /data/S3 -s S3 -o output --runtime local \
 
 | 输出 | all（默认） | clean | report | json |
 | --- | --- | --- | --- | --- |
-| 合并的 Raw FASTQ 和 MD5 | ✓ | | | |
+| 合并的 Raw FASTQ（仅开启 `--dir_cat` 时）及 Raw MD5 | ✓ | | | |
 | Clean FASTQ 和 MD5 | ✓ | ✓ | | |
 | SeqKit TSV、fastplong JSON | ✓ | ✓ | | |
 | fastplong HTML、QC CSV、配置快照和日志 | ✓ | ✓ | ✓ | |
@@ -150,13 +166,13 @@ python main.py run -i /data/S3 -s S3 -o output --runtime local \
 
 `--no-md5` 可跳过校验文件生成。`--json-only` 等同于 `--keep json`，跳过自定义报告生成，结果为 `output/S1.QC.json`。其他模式使用以下目录。
 
-- `output/S1/01.RawData/` 存放合并的压缩文件。
+- `output/S1/01.RawData/` 存放合并的压缩文件和 Raw MD5。直接读取单文件时，默认只在这里写入原文件的 MD5，不在输入目录中写文件。
 - `output/S1/02.CleanData/` 存放过滤后的压缩文件。
 - `output/S1/03.QC/` 存放 `S1.QC.json`、原始统计和对照表。
 - `output/S1/04.Report/` 存放可独立打开的 HTML 和 PDF。
 - `output/S1/logs/` 存放运行命令和配置快照。
 
-合并时逐片校验 gzip 和行数。程序比较 SeqKit 与 fastplong 的读数和总碱基数，再按 JSON Schema 和指标关系复核。分析或渲染失败、清洗后没有 reads 时返回非零状态并保留工作文件。清理前再次读取已落盘的 JSON，只删除此次登记的文件，保留用户输入和未登记的文件。失败现场中的 pending.json 代表报告尚未确认完成，不纳入批量汇总。
+两种输入模式均逐个校验 gzip 和行数。程序比较 SeqKit 与 fastplong 的读数和总碱基数，再按 JSON Schema 和指标关系复核。分析或渲染失败、清洗后没有 reads 时返回非零状态并保留工作文件。清理前再次读取已落盘的 JSON，只删除此次登记的文件，保留用户输入和未登记的文件。失败现场中的 pending.json 代表报告尚未确认完成，不纳入批量汇总。
 
 ## 指标与报告
 
